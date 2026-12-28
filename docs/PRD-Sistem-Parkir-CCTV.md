@@ -184,7 +184,7 @@ flowchart LR
 | Komponen | Teknologi | Tanggung jawab |
 |---|---|---|
 | AI Worker | Python, OpenCV, YOLOv5, ByteTrack | Deteksi, pelacakan, zona, durasi diam, dan pengambilan foto |
-| Backend | FastAPI, Pydantic, SQLAlchemy, Alembic | Login, validasi, penyimpanan, tarif, biaya, rekonsiliasi, dan laporan |
+| Backend | FastAPI, Pydantic, psycopg 3 (tanpa ORM) | Login, validasi, penyimpanan, tarif, biaya, rekonsiliasi, dan laporan |
 | Database | PostgreSQL | Data kamera, sesi, tarif, setoran, dan koreksi |
 | Dashboard | React | Tampilan untuk admin dan pengawas |
 | Foto | Folder lokal | File foto; database hanya menyimpan path |
@@ -520,14 +520,15 @@ Jika `version` tidak sama dengan versi di database, backend membalas 409 `VERSI_
 backend/
   app/
     main.py
-    cli.py      perintah buat-admin
-    core/       konfigurasi .env, keamanan, koneksi database, format error
-    models/     tabel SQLAlchemy
-    schemas/    validasi Pydantic
-    routers/    auth, internal, sesi, setoran, laporan, foto, master, audit
-    services/   tarif, biaya, shift, rekonsiliasi, foto, audit
-    jobs/       cek heartbeat, tandai sesi macet, hapus foto lama
-  alembic/      migrasi database
+    cli.py          perintah migrate & buat-admin
+    core/           konfigurasi .env, keamanan, koneksi database, format error
+    db/             runner migrasi SQL
+    repositories/   query SQL mentah berparameter (psycopg 3)
+    schemas/        validasi Pydantic
+    routers/        auth, internal, sesi, setoran, laporan, foto, master, audit
+    services/       tarif, biaya, shift, rekonsiliasi, foto, audit
+    jobs/           cek heartbeat, tandai sesi macet, hapus foto lama
+  db/migrations/    file migrasi SQL berurutan (NNNN_*.sql)
   tests/
   .env.example
 ```
@@ -605,7 +606,7 @@ Job berjalan di dalam proses backend memakai APScheduler. Backend dijalankan seb
 
 - **Pemasangan:** backend, database, dan folder foto dijalankan dengan Docker Compose. Data PostgreSQL dan folder foto memakai volume agar tidak hilang saat container dibuat ulang.
 - **Konfigurasi:** semua pengaturan lewat `.env`, dengan contoh di `.env.example`.
-- **Migrasi:** perubahan skema hanya lewat Alembic.
+- **Migrasi:** perubahan skema hanya lewat file SQL berurutan di `backend/db/migrations/` yang dijalankan oleh `python -m app.cli migrate`.
 - **Pemantauan:** endpoint `/health` memeriksa backend dan koneksi database. Log ditulis dalam format JSON berisi waktu, level, endpoint, pengguna, dan durasi request.
 - **Cadangan:** `pg_dump` dan salinan folder foto dibuat setiap hari, disimpan 7 hari.
 
