@@ -1,10 +1,12 @@
 from typing import Literal
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, Field
+
+from app.schemas.common import AlamatEmail
 
 
 class LoginIn(BaseModel):
-    email: EmailStr
+    email: AlamatEmail
     # bcrypt hanya memakai 72 byte pertama, jadi panjang dibatasi.
     password: str = Field(min_length=1, max_length=72)
 
@@ -18,7 +20,7 @@ class TokenOut(BaseModel):
 class UserOut(BaseModel):
     id: int
     nama: str
-    email: EmailStr
+    email: AlamatEmail
     role: Literal["admin", "pengawas"]
     aktif: bool
     zona_ids: list[int] = []

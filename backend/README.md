@@ -1,20 +1,28 @@
 # Backend Smart Parking
 
-FastAPI + PostgreSQL menggunakan **psycopg 3** (SQL mentah berparameter, tanpa ORM).
+FastAPI + MySQL / MariaDB (XAMPP) menggunakan **PyMySQL** (SQL mentah berparameter, tanpa ORM).
 
 ## Prasyarat
 
 - Python 3.12 resmi (`C:\Users\zahyr\AppData\Local\Programs\Python\Python312\python.exe`)
-- PostgreSQL 16+ (lokal atau cloud seperti Neon/Supabase) dengan ekstensi `btree_gist` (bawaan instalasi standar PostgreSQL)
+- MySQL 8.0+ atau MariaDB 10.4+ (XAMPP Control Panel → nyalakan modul **MySQL** di port `3306`)
 
-## Setup lokal (PowerShell)
+## Setup lokal dengan XAMPP (PowerShell)
+
+1. Pastikan **MySQL** di XAMPP sedang menyala, lalu buat database `smartparking` (dan `smartparking_test` untuk pengujian) lewat phpMyAdmin atau terminal:
+
+```powershell
+& 'D:\xampp\mysql\bin\mysql.exe' -h 127.0.0.1 -u root -e "CREATE DATABASE IF NOT EXISTS smartparking CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; CREATE DATABASE IF NOT EXISTS smartparking_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+```
+
+2. Siapkan virtualenv dan `.env`:
 
 ```powershell
 cd backend
 C:\Users\zahyr\AppData\Local\Programs\Python\Python312\python.exe -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 Copy-Item .env.example .env
-# Edit .env: isi DATABASE_URL dan JWT_SECRET
+# Edit .env bila user/password/port MySQL XAMPP berbeda dari default (root tanpa password)
 ```
 
 ## Migrasi database & buat admin pertama
@@ -40,4 +48,4 @@ Copy-Item .env.example .env
 ```
 
 - `tests/unit/` berjalan tanpa database.
-- `tests/api/` yang butuh database otomatis di-skip bila `TEST_DATABASE_URL` belum aktif.
+- `tests/api/` berjalan memakai `TEST_DATABASE_URL` (`smartparking_test`).

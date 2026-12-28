@@ -1,201 +1,257 @@
 -- 0001_init.sql
--- Skema awal sesuai PRD bagian 10.
--- Jangan ubah file ini setelah di-commit; buat file migrasi baru untuk perubahan.
+-- Skema awal MySQL 8.0+ / MariaDB 10.4+ (XAMPP) sesuai PRD bagian 10.
+-- Semua kolom DATETIME disimpan dalam UTC (koneksi memakai time_zone = '+00:00').
+-- Jangan ubah file ini setelah di-merge ke main; buat file migrasi baru untuk perubahan.
 
-CREATE EXTENSION IF NOT EXISTS btree_gist;
-
--- ---------- Enum ----------
-CREATE TYPE status_sesi AS ENUM ('berjalan', 'selesai', 'dibatalkan');
-CREATE TYPE skema_tarif AS ENUM ('flat', 'per_jam');
-CREATE TYPE role_user AS ENUM ('admin', 'pengawas');
-CREATE TYPE penyebab_downtime AS ENUM ('worker_mati', 'stream_mati');
-
--- ---------- updated_at otomatis ----------
-CREATE FUNCTION set_updated_at() RETURNS trigger AS $$
-BEGIN
-  NEW.updated_at = now();
-  RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
-
--- ---------- users ----------
 CREATE TABLE users (
-  id            serial PRIMARY KEY,
-  nama          text NOT NULL,
-  email         text NOT NULL UNIQUE CHECK (email = lower(email)),
-  password_hash text NOT NULL,
-  role          role_user NOT NULL,
-  aktif         boolean NOT NULL DEFAULT true,
-  created_at    timestamptz NOT NULL DEFAULT now(),
-  updated_at    timestamptz NOT NULL DEFAULT now()
-);
+  id            INT AUTO_INCREMENT PRIMARY KEY,
+  nama          VARCHAR(150) NOT NULL,
+  email         VARCHAR(255) NOT NULL,
+  password_hash VARCHAR(255) NOT NULL,
+  role          ENUM('admin', 'pengawas') NOT NULL,
+  aktif         BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY users_email_unik (email)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------- kamera ----------
+-- //@SPLIT
+
 CREATE TABLE kamera (
-  id             serial PRIMARY KEY,
-  nama           text NOT NULL,
-  lokasi         text,
-  url_stream     text,
-  api_key_hash   text UNIQUE,
-  terakhir_aktif timestamptz,
-  dihapus_pada   timestamptz,
-  created_at     timestamptz NOT NULL DEFAULT now(),
-  updated_at     timestamptz NOT NULL DEFAULT now()
-);
+  id             INT AUTO_INCREMENT PRIMARY KEY,
+  nama           VARCHAR(150) NOT NULL,
+  lokasi         VARCHAR(255) NULL,
+  url_stream     TEXT NULL,
+  api_key_hash   CHAR(64) NULL,
+  terakhir_aktif DATETIME NULL,
+  dihapus_pada   DATETIME NULL,
+  created_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY kamera_api_key_unik (api_key_hash)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- //@SPLIT
 
 CREATE TABLE kamera_downtime (
-  id         serial PRIMARY KEY,
-  kamera_id  int NOT NULL REFERENCES kamera(id),
-  penyebab   penyebab_downtime NOT NULL,
-  mulai      timestamptz NOT NULL,
-  selesai    timestamptz,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now(),
-  CHECK (selesai IS NULL OR selesai > mulai)
-);
--- Hanya boleh ada satu downtime terbuka per kamera.
-CREATE UNIQUE INDEX kamera_downtime_satu_terbuka ON kamera_downtime (kamera_id) WHERE selesai IS NULL;
-CREATE INDEX kamera_downtime_kamera_mulai ON kamera_downtime (kamera_id, mulai);
+  id         INT AUTO_INCREMENT PRIMARY KEY,
+  kamera_id  INT NOT NULL,
+  penyebab   ENUM('worker_mati', 'stream_mati') NOT NULL,
+  mulai      DATETIME NOT NULL,
+  selesai    DATETIME NULL,
+  terbuka    TINYINT GENERATED ALWAYS AS (CASE WHEN selesai IS NULL THEN 1 ELSE NULL END) VIRTUAL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_downtime_kamera FOREIGN KEY (kamera_id) REFERENCES kamera(id),
+  CONSTRAINT chk_downtime_urutan CHECK (selesai IS NULL OR selesai > mulai),
+  UNIQUE KEY kamera_downtime_satu_terbuka (kamera_id, terbuka),
+  KEY kamera_downtime_kamera_mulai (kamera_id, mulai)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------- zona & shift ----------
+-- //@SPLIT
+
 CREATE TABLE zona (
-  id                 serial PRIMARY KEY,
-  kamera_id          int NOT NULL REFERENCES kamera(id),
-  nama               text NOT NULL,
-  poligon            jsonb NOT NULL,
-  batas_parkir_detik int NOT NULL DEFAULT 120 CHECK (batas_parkir_detik > 0),
-  batas_kosong_detik int NOT NULL DEFAULT 60 CHECK (batas_kosong_detik > 0),
-  durasi_maks_jam    int NOT NULL DEFAULT 12 CHECK (durasi_maks_jam > 0),
-  margin_persen      numeric(5,2) NOT NULL DEFAULT 10 CHECK (margin_persen BETWEEN 0 AND 100),
-  dihapus_pada       timestamptz,
-  created_at         timestamptz NOT NULL DEFAULT now(),
-  updated_at         timestamptz NOT NULL DEFAULT now()
-);
+  id                 INT AUTO_INCREMENT PRIMARY KEY,
+  kamera_id          INT NOT NULL,
+  nama               VARCHAR(150) NOT NULL,
+  poligon            JSON NOT NULL,
+  batas_parkir_detik INT NOT NULL DEFAULT 120,
+  batas_kosong_detik INT NOT NULL DEFAULT 60,
+  durasi_maks_jam    INT NOT NULL DEFAULT 12,
+  margin_persen      DECIMAL(5,2) NOT NULL DEFAULT 10.00,
+  dihapus_pada       DATETIME NULL,
+  created_at         DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at         DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_zona_kamera FOREIGN KEY (kamera_id) REFERENCES kamera(id),
+  CONSTRAINT chk_zona_batas_parkir CHECK (batas_parkir_detik > 0),
+  CONSTRAINT chk_zona_batas_kosong CHECK (batas_kosong_detik > 0),
+  CONSTRAINT chk_zona_durasi_maks CHECK (durasi_maks_jam > 0),
+  CONSTRAINT chk_zona_margin CHECK (margin_persen BETWEEN 0 AND 100)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- //@SPLIT
 
 CREATE TABLE shift (
-  id           serial PRIMARY KEY,
-  zona_id      int NOT NULL REFERENCES zona(id),
-  nama         text NOT NULL,
-  jam_mulai    time NOT NULL,
-  jam_selesai  time NOT NULL,
-  dihapus_pada timestamptz,
-  created_at   timestamptz NOT NULL DEFAULT now(),
-  updated_at   timestamptz NOT NULL DEFAULT now(),
-  -- jam_selesai < jam_mulai berarti shift melewati tengah malam.
-  CHECK (jam_mulai <> jam_selesai)
-);
+  id           INT AUTO_INCREMENT PRIMARY KEY,
+  zona_id      INT NOT NULL,
+  nama         VARCHAR(100) NOT NULL,
+  jam_mulai    TIME NOT NULL,
+  jam_selesai  TIME NOT NULL,
+  dihapus_pada DATETIME NULL,
+  created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_shift_zona FOREIGN KEY (zona_id) REFERENCES zona(id),
+  -- jam_selesai < jam_mulai berarti shift melewati tengah malam
+  CONSTRAINT chk_shift_jam_beda CHECK (jam_mulai <> jam_selesai)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- //@SPLIT
 
 CREATE TABLE pengawas_zona (
-  user_id    int NOT NULL REFERENCES users(id),
-  zona_id    int NOT NULL REFERENCES zona(id),
-  created_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (user_id, zona_id)
-);
+  user_id    INT NOT NULL,
+  zona_id    INT NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (user_id, zona_id),
+  CONSTRAINT fk_pz_user FOREIGN KEY (user_id) REFERENCES users(id),
+  CONSTRAINT fk_pz_zona FOREIGN KEY (zona_id) REFERENCES zona(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------- jenis kendaraan & tarif ----------
+-- //@SPLIT
+
 CREATE TABLE jenis_kendaraan (
-  id           serial PRIMARY KEY,
-  nama         text NOT NULL UNIQUE,
-  dihapus_pada timestamptz,
-  created_at   timestamptz NOT NULL DEFAULT now(),
-  updated_at   timestamptz NOT NULL DEFAULT now()
-);
+  id           INT AUTO_INCREMENT PRIMARY KEY,
+  nama         VARCHAR(100) NOT NULL,
+  dihapus_pada DATETIME NULL,
+  created_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY jenis_nama_unik (nama)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- //@SPLIT
 
 CREATE TABLE tarif (
-  id             serial PRIMARY KEY,
-  zona_id        int NOT NULL REFERENCES zona(id),
-  jenis_id       int NOT NULL REFERENCES jenis_kendaraan(id),
-  skema          skema_tarif NOT NULL,
-  nominal        int NOT NULL CHECK (nominal >= 0),
-  berlaku_mulai  timestamptz NOT NULL,
-  berlaku_sampai timestamptz,
-  created_at     timestamptz NOT NULL DEFAULT now(),
-  updated_at     timestamptz NOT NULL DEFAULT now(),
-  CHECK (berlaku_sampai IS NULL OR berlaku_sampai > berlaku_mulai),
-  -- Masa berlaku tarif untuk zona + jenis yang sama tidak boleh bertumpuk.
-  CONSTRAINT tarif_tidak_bertumpuk EXCLUDE USING gist (
-    zona_id WITH =,
-    jenis_id WITH =,
-    tstzrange(berlaku_mulai, berlaku_sampai, '[)') WITH &&
-  )
-);
+  id             INT AUTO_INCREMENT PRIMARY KEY,
+  zona_id        INT NOT NULL,
+  jenis_id       INT NOT NULL,
+  skema          ENUM('flat', 'per_jam') NOT NULL,
+  nominal        INT NOT NULL,
+  berlaku_mulai  DATETIME NOT NULL,
+  berlaku_sampai DATETIME NULL,
+  created_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_tarif_zona FOREIGN KEY (zona_id) REFERENCES zona(id),
+  CONSTRAINT fk_tarif_jenis FOREIGN KEY (jenis_id) REFERENCES jenis_kendaraan(id),
+  CONSTRAINT chk_tarif_nominal CHECK (nominal >= 0),
+  CONSTRAINT chk_tarif_periode CHECK (berlaku_sampai IS NULL OR berlaku_sampai > berlaku_mulai),
+  KEY tarif_zona_jenis_mulai (zona_id, jenis_id, berlaku_mulai)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ---------- sesi parkir ----------
-CREATE TABLE sesi_parkir (
-  id             uuid PRIMARY KEY,
-  zona_id        int NOT NULL REFERENCES zona(id),
-  jenis_id       int NOT NULL REFERENCES jenis_kendaraan(id),
-  tarif_id       int REFERENCES tarif(id),
-  track_id       int,
-  waktu_masuk    timestamptz NOT NULL,
-  waktu_keluar   timestamptz,
-  status         status_sesi NOT NULL DEFAULT 'berjalan',
-  perlu_ditinjau boolean NOT NULL DEFAULT false,
-  alasan_tinjau  text,
-  confidence     real CHECK (confidence IS NULL OR confidence BETWEEN 0 AND 1),
-  posisi         jsonb,
-  foto_masuk     text,
-  foto_keluar    text,
-  biaya          int CHECK (biaya IS NULL OR biaya >= 0),
-  version        int NOT NULL DEFAULT 1,
-  created_at     timestamptz NOT NULL DEFAULT now(),
-  updated_at     timestamptz NOT NULL DEFAULT now(),
-  CHECK (waktu_keluar IS NULL OR waktu_keluar > waktu_masuk),
-  CHECK (status <> 'selesai' OR waktu_keluar IS NOT NULL),
-  CHECK (NOT perlu_ditinjau OR alasan_tinjau IS NOT NULL)
-);
-CREATE INDEX sesi_zona_keluar ON sesi_parkir (zona_id, waktu_keluar);
-CREATE INDEX sesi_berjalan ON sesi_parkir (zona_id) WHERE status = 'berjalan';
-CREATE INDEX sesi_perlu_ditinjau ON sesi_parkir (perlu_ditinjau) WHERE perlu_ditinjau;
-CREATE INDEX sesi_waktu_masuk ON sesi_parkir (waktu_masuk);
+-- //@SPLIT
 
--- ---------- setoran ----------
-CREATE TABLE setoran (
-  id                   serial PRIMARY KEY,
-  zona_id              int NOT NULL REFERENCES zona(id),
-  shift_id             int NOT NULL REFERENCES shift(id),
-  user_id              int NOT NULL REFERENCES users(id),
-  tanggal              date NOT NULL,
-  nominal              int NOT NULL CHECK (nominal >= 0),
-  estimasi_snapshot    int NOT NULL CHECK (estimasi_snapshot >= 0),
-  margin_snapshot      numeric(5,2) NOT NULL,
-  jumlah_sesi_snapshot int NOT NULL CHECK (jumlah_sesi_snapshot >= 0),
-  created_at           timestamptz NOT NULL DEFAULT now(),
-  updated_at           timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (zona_id, tanggal, shift_id)
-);
-
--- ---------- audit log (hanya boleh ditambah) ----------
-CREATE TABLE audit_log (
-  id         bigserial PRIMARY KEY,
-  user_id    int REFERENCES users(id),   -- NULL jika dilakukan sistem/job
-  entitas    text NOT NULL,
-  entitas_id text NOT NULL,
-  aksi       text NOT NULL,
-  sebelum    jsonb,
-  sesudah    jsonb,
-  alasan     text,
-  waktu      timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX audit_entitas ON audit_log (entitas, entitas_id);
-
-CREATE FUNCTION tolak_ubah_audit() RETURNS trigger AS $$
+CREATE TRIGGER tarif_anti_bertumpuk_insert
+BEFORE INSERT ON tarif
+FOR EACH ROW
 BEGIN
-  RAISE EXCEPTION 'audit_log hanya boleh ditambah, tidak boleh diubah atau dihapus';
+  IF EXISTS (
+    SELECT 1 FROM tarif t
+    WHERE t.zona_id = NEW.zona_id
+      AND t.jenis_id = NEW.jenis_id
+      AND NEW.berlaku_mulai < COALESCE(t.berlaku_sampai, '9999-12-31 23:59:59')
+      AND COALESCE(NEW.berlaku_sampai, '9999-12-31 23:59:59') > t.berlaku_mulai
+  ) THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'TARIF_BERTUMPUK: Masa berlaku tarif bertumpuk untuk zona dan jenis ini';
+  END IF;
 END;
-$$ LANGUAGE plpgsql;
 
-CREATE TRIGGER audit_log_append_only
-  BEFORE UPDATE OR DELETE ON audit_log
-  FOR EACH ROW EXECUTE FUNCTION tolak_ubah_audit();
+-- //@SPLIT
 
--- ---------- trigger updated_at ----------
-CREATE TRIGGER users_updated_at BEFORE UPDATE ON users FOR EACH ROW EXECUTE FUNCTION set_updated_at();
-CREATE TRIGGER kamera_updated_at BEFORE UPDATE ON kamera FOR EACH ROW EXECUTE FUNCTION set_updated_at();
-CREATE TRIGGER kamera_downtime_updated_at BEFORE UPDATE ON kamera_downtime FOR EACH ROW EXECUTE FUNCTION set_updated_at();
-CREATE TRIGGER zona_updated_at BEFORE UPDATE ON zona FOR EACH ROW EXECUTE FUNCTION set_updated_at();
-CREATE TRIGGER shift_updated_at BEFORE UPDATE ON shift FOR EACH ROW EXECUTE FUNCTION set_updated_at();
-CREATE TRIGGER jenis_kendaraan_updated_at BEFORE UPDATE ON jenis_kendaraan FOR EACH ROW EXECUTE FUNCTION set_updated_at();
-CREATE TRIGGER tarif_updated_at BEFORE UPDATE ON tarif FOR EACH ROW EXECUTE FUNCTION set_updated_at();
-CREATE TRIGGER sesi_parkir_updated_at BEFORE UPDATE ON sesi_parkir FOR EACH ROW EXECUTE FUNCTION set_updated_at();
-CREATE TRIGGER setoran_updated_at BEFORE UPDATE ON setoran FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER tarif_anti_bertumpuk_update
+BEFORE UPDATE ON tarif
+FOR EACH ROW
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM tarif t
+    WHERE t.zona_id = NEW.zona_id
+      AND t.jenis_id = NEW.jenis_id
+      AND t.id <> NEW.id
+      AND NEW.berlaku_mulai < COALESCE(t.berlaku_sampai, '9999-12-31 23:59:59')
+      AND COALESCE(NEW.berlaku_sampai, '9999-12-31 23:59:59') > t.berlaku_mulai
+  ) THEN
+    SIGNAL SQLSTATE '45000'
+      SET MESSAGE_TEXT = 'TARIF_BERTUMPUK: Masa berlaku tarif bertumpuk untuk zona dan jenis ini';
+  END IF;
+END;
+
+-- //@SPLIT
+
+CREATE TABLE sesi_parkir (
+  id             CHAR(36) PRIMARY KEY,
+  zona_id        INT NOT NULL,
+  jenis_id       INT NOT NULL,
+  tarif_id       INT NULL,
+  track_id       INT NULL,
+  waktu_masuk    DATETIME NOT NULL,
+  waktu_keluar   DATETIME NULL,
+  status         ENUM('berjalan', 'selesai', 'dibatalkan') NOT NULL DEFAULT 'berjalan',
+  perlu_ditinjau BOOLEAN NOT NULL DEFAULT FALSE,
+  alasan_tinjau  TEXT NULL,
+  confidence     FLOAT NULL,
+  posisi         JSON NULL,
+  foto_masuk     VARCHAR(500) NULL,
+  foto_keluar    VARCHAR(500) NULL,
+  biaya          INT NULL,
+  version        INT NOT NULL DEFAULT 1,
+  created_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_sesi_zona FOREIGN KEY (zona_id) REFERENCES zona(id),
+  CONSTRAINT fk_sesi_jenis FOREIGN KEY (jenis_id) REFERENCES jenis_kendaraan(id),
+  CONSTRAINT fk_sesi_tarif FOREIGN KEY (tarif_id) REFERENCES tarif(id),
+  CONSTRAINT chk_sesi_confidence CHECK (confidence IS NULL OR (confidence >= 0 AND confidence <= 1)),
+  CONSTRAINT chk_sesi_biaya CHECK (biaya IS NULL OR biaya >= 0),
+  CONSTRAINT chk_sesi_waktu CHECK (waktu_keluar IS NULL OR waktu_keluar > waktu_masuk),
+  CONSTRAINT chk_sesi_selesai CHECK (status <> 'selesai' OR waktu_keluar IS NOT NULL),
+  CONSTRAINT chk_sesi_tinjau CHECK (NOT perlu_ditinjau OR alasan_tinjau IS NOT NULL),
+  KEY sesi_zona_keluar (zona_id, waktu_keluar),
+  KEY sesi_zona_status (zona_id, status),
+  KEY sesi_perlu_ditinjau (perlu_ditinjau, waktu_masuk),
+  KEY sesi_waktu_masuk (waktu_masuk)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- //@SPLIT
+
+CREATE TABLE setoran (
+  id                   INT AUTO_INCREMENT PRIMARY KEY,
+  zona_id              INT NOT NULL,
+  shift_id             INT NOT NULL,
+  user_id              INT NOT NULL,
+  tanggal              DATE NOT NULL,
+  nominal              INT NOT NULL,
+  estimasi_snapshot    INT NOT NULL,
+  margin_snapshot      DECIMAL(5,2) NOT NULL,
+  jumlah_sesi_snapshot INT NOT NULL,
+  created_at           DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at           DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_setoran_zona FOREIGN KEY (zona_id) REFERENCES zona(id),
+  CONSTRAINT fk_setoran_shift FOREIGN KEY (shift_id) REFERENCES shift(id),
+  CONSTRAINT fk_setoran_user FOREIGN KEY (user_id) REFERENCES users(id),
+  CONSTRAINT chk_setoran_nominal CHECK (nominal >= 0),
+  CONSTRAINT chk_setoran_estimasi CHECK (estimasi_snapshot >= 0),
+  CONSTRAINT chk_setoran_jumlah CHECK (jumlah_sesi_snapshot >= 0),
+  UNIQUE KEY setoran_zona_tanggal_shift_unik (zona_id, tanggal, shift_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- //@SPLIT
+
+CREATE TABLE audit_log (
+  id         BIGINT AUTO_INCREMENT PRIMARY KEY,
+  user_id    INT NULL,
+  entitas    VARCHAR(64) NOT NULL,
+  entitas_id VARCHAR(64) NOT NULL,
+  aksi       VARCHAR(64) NOT NULL,
+  sebelum    JSON NULL,
+  sesudah    JSON NULL,
+  alasan     TEXT NULL,
+  waktu      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_audit_user FOREIGN KEY (user_id) REFERENCES users(id),
+  KEY audit_entitas (entitas, entitas_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- //@SPLIT
+
+CREATE TRIGGER audit_log_tolak_update
+BEFORE UPDATE ON audit_log
+FOR EACH ROW
+BEGIN
+  SIGNAL SQLSTATE '45000'
+    SET MESSAGE_TEXT = 'audit_log hanya boleh ditambah, tidak boleh diubah atau dihapus';
+END;
+
+-- //@SPLIT
+
+CREATE TRIGGER audit_log_tolak_delete
+BEFORE DELETE ON audit_log
+FOR EACH ROW
+BEGIN
+  SIGNAL SQLSTATE '45000'
+    SET MESSAGE_TEXT = 'audit_log hanya boleh ditambah, tidak boleh diubah atau dihapus';
+END;

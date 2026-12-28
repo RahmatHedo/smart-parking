@@ -9,10 +9,10 @@ Sistem pemantau parkir pinggir jalan berbasis CCTV untuk menghitung estimasi pen
 ## Struktur repo
 
 ```text
-├── backend/              FastAPI + PostgreSQL (psycopg 3, tanpa ORM)
+├── backend/              FastAPI + MySQL/MariaDB (PyMySQL, tanpa ORM)
 ├── worker/               AI Worker: YOLO + ByteTrack (menyusul)
 ├── dashboard/            React (menyusul)
 ├── docs/                 PRD dan dokumentasi
-├── docker-compose.yml    PostgreSQL 17 + backend
+├── docker-compose.yml    MySQL 8.0 + backend (opsional bila tidak memakai XAMPP)
 └── AGENTS.md             Aturan repo & catatan lingkungan
 ```

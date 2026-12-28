@@ -105,7 +105,7 @@ Catatan: confidence bukan akurasi. Menaikkan batas confidence mengurangi salah d
 - Waktu kejadian (masuk, keluar) berasal dari worker berdasarkan timestamp frame, bukan jam komputer saat data dikirim.
 - Untuk video rekaman, waktu frame = waktu mulai rekaman + posisi frame di video. Waktu mulai rekaman diisi saat worker dijalankan.
 - Backend tetap mencatat `created_at` sebagai waktu data diterima, sehingga keterlambatan kiriman dapat dilihat.
-- Semua waktu disimpan sebagai `timestamptz` dan dihitung dalam zona waktu Asia/Jakarta (WIB).
+- Semua waktu disimpan di database sebagai `DATETIME` dalam UTC (sesi koneksi MySQL diatur `time_zone = '+00:00'`) dan dihitung serta ditampilkan dalam zona waktu Asia/Jakarta (WIB).
 
 ### Sesi parkir
 
@@ -127,7 +127,7 @@ Catatan: confidence bukan akurasi. Menaikkan batas confidence mengurangi salah d
 
 ### Biaya
 
-- Tarif berlaku per **zona dan jenis kendaraan**, dengan masa berlaku berupa waktu (`timestamptz`), bukan tanggal.
+- Tarif berlaku per **zona dan jenis kendaraan**, dengan masa berlaku berupa waktu (`datetime` UTC), bukan tanggal.
 - Tarif yang dipakai adalah tarif yang berlaku pada jam masuk.
 - **Flat:** biaya sama dengan nominal tarif.
 - **Per jam:** jumlah jam = durasi dalam menit dibagi 60, dibulatkan ke atas, minimal 1 jam. Contoh: 2 jam 10 menit dengan tarif Rp2.000 per jam menjadi 3 × Rp2.000 = Rp6.000.
@@ -177,15 +177,15 @@ flowchart LR
   C[CCTV] -->|video| W[AI Worker<br/>YOLO + ByteTrack]
   W -->|kejadian + foto| B[Backend<br/>FastAPI]
   D[Dashboard<br/>React] -->|REST API| B
-  B --> P[(PostgreSQL)]
+  B --> P[(MySQL / MariaDB)]
   B --> F[Folder foto]
 ```
 
 | Komponen | Teknologi | Tanggung jawab |
 |---|---|---|
 | AI Worker | Python, OpenCV, YOLOv5, ByteTrack | Deteksi, pelacakan, zona, durasi diam, dan pengambilan foto |
-| Backend | FastAPI, Pydantic, psycopg 3 (tanpa ORM) | Login, validasi, penyimpanan, tarif, biaya, rekonsiliasi, dan laporan |
-| Database | PostgreSQL | Data kamera, sesi, tarif, setoran, dan koreksi |
+| Backend | FastAPI, Pydantic, PyMySQL (tanpa ORM) | Login, validasi, penyimpanan, tarif, biaya, rekonsiliasi, dan laporan |
+| Database | MySQL 8.0+ / MariaDB 10.4+ (XAMPP) | Data kamera, sesi, tarif, setoran, dan audit log |
 | Dashboard | React | Tampilan untuk admin dan pengawas |
 | Foto | Folder lokal | File foto; database hanya menyimpan path |
 
@@ -218,26 +218,26 @@ erDiagram
     string lokasi
     string url_stream
     string api_key_hash
-    timestamptz terakhir_aktif
-    timestamptz dihapus_pada
+    datetime terakhir_aktif
+    datetime dihapus_pada
   }
   kamera_downtime {
     int id PK
     int kamera_id FK
     string penyebab
-    timestamptz mulai
-    timestamptz selesai
+    datetime mulai
+    datetime selesai
   }
   zona {
     int id PK
     int kamera_id FK
     string nama
-    jsonb poligon
+    json poligon
     int batas_parkir_detik
     int batas_kosong_detik
     int durasi_maks_jam
-    numeric margin_persen
-    timestamptz dihapus_pada
+    decimal margin_persen
+    datetime dihapus_pada
   }
   shift {
     int id PK
@@ -245,35 +245,35 @@ erDiagram
     string nama
     time jam_mulai
     time jam_selesai
-    timestamptz dihapus_pada
+    datetime dihapus_pada
   }
   jenis_kendaraan {
     int id PK
     string nama
-    timestamptz dihapus_pada
+    datetime dihapus_pada
   }
   tarif {
     int id PK
     int zona_id FK
     int jenis_id FK
-    skema_tarif skema
+    enum skema
     int nominal
-    timestamptz berlaku_mulai
-    timestamptz berlaku_sampai
+    datetime berlaku_mulai
+    datetime berlaku_sampai
   }
   sesi_parkir {
-    uuid id PK
+    char36 id PK
     int zona_id FK
     int jenis_id FK
     int tarif_id FK
     int track_id
-    timestamptz waktu_masuk
-    timestamptz waktu_keluar
-    status_sesi status
+    datetime waktu_masuk
+    datetime waktu_keluar
+    enum status
     boolean perlu_ditinjau
     string alasan_tinjau
     float confidence
-    jsonb posisi
+    json posisi
     string foto_masuk
     string foto_keluar
     int biaya
@@ -287,7 +287,7 @@ erDiagram
     date tanggal
     int nominal
     int estimasi_snapshot
-    numeric margin_snapshot
+    decimal margin_snapshot
     int jumlah_sesi_snapshot
   }
   audit_log {
@@ -296,17 +296,17 @@ erDiagram
     string entitas
     string entitas_id
     string aksi
-    jsonb sebelum
-    jsonb sesudah
+    json sebelum
+    json sesudah
     string alasan
-    timestamptz waktu
+    datetime waktu
   }
   users {
     int id PK
     string nama
     string email
     string password_hash
-    role_user role
+    enum role
     boolean aktif
   }
   pengawas_zona {
@@ -317,7 +317,7 @@ erDiagram
 
 ### Aturan umum
 
-- Semua tabel memiliki `created_at` dan `updated_at` (`timestamptz`, diisi otomatis). Kolom ini tidak digambar di diagram agar tetap terbaca.
+- Semua tabel memakai engine `InnoDB` dan charset `utf8mb4`, serta memiliki `created_at` dan `updated_at` (`DATETIME` UTC, diisi otomatis dengan `DEFAULT CURRENT_TIMESTAMP` dan `ON UPDATE CURRENT_TIMESTAMP`). Kolom ini tidak digambar di diagram agar tetap terbaca.
 - Data master (`kamera`, `zona`, `shift`, `jenis_kendaraan`) memakai **soft delete** lewat `dihapus_pada`. Data yang sudah dipakai sesi atau setoran tidak boleh dihapus permanen.
 - Uang disimpan sebagai bilangan bulat rupiah (`int`), tanpa desimal.
 - Perubahan poligon zona tidak mengubah sesi lama, karena posisi kendaraan sudah tersimpan di `sesi_parkir.posisi`. Perubahannya tercatat di `audit_log`.
@@ -337,7 +337,7 @@ erDiagram
 | `kamera.api_key_hash` | Hash API key milik worker kamera ini. API key asli hanya ditampilkan sekali saat dibuat atau dirotasi |
 | `kamera_downtime.penyebab` | `worker_mati` atau `stream_mati` |
 | `kamera_downtime.selesai` | Kosong jika kamera masih mati |
-| `zona.poligon` | Titik batas area parkir pada gambar kamera (JSONB) |
+| `zona.poligon` | Titik batas area parkir pada gambar kamera (JSON) |
 | `zona.batas_parkir_detik` | Lama diam sebelum dianggap parkir; awalnya 120 |
 | `zona.batas_kosong_detik` | Lama posisi kosong sebelum sesi ditutup; ditentukan lewat uji |
 | `zona.durasi_maks_jam` | Batas sesi berjalan sebelum ditandai perlu ditinjau; awalnya 12 |
@@ -352,7 +352,7 @@ erDiagram
 | `setoran.*_snapshot` | Nilai estimasi, margin, dan jumlah sesi saat setoran pertama kali disimpan; tidak pernah diubah |
 | `audit_log.entitas` | Nama tabel yang diubah, misalnya `sesi_parkir`, `setoran`, `tarif` |
 | `audit_log.aksi` | `buat`, `ubah`, `hapus`, `koreksi`, `rotasi_api_key` |
-| `audit_log.sebelum`, `sesudah` | Isi kolom yang berubah, dengan tipe data asli (JSONB); termasuk biaya hasil hitung ulang |
+| `audit_log.sebelum`, `sesudah` | Isi kolom yang berubah, dengan tipe data asli (JSON); termasuk biaya hasil hitung ulang |
 | `users.aktif` | Pengguna nonaktif tidak bisa login, tetapi riwayatnya tetap ada |
 | `pengawas_zona` | Zona yang boleh dilihat dan diisi setorannya oleh pengawas |
 
@@ -362,7 +362,8 @@ erDiagram
 |---|---|
 | Satu setoran per zona, tanggal, dan shift | `UNIQUE (zona_id, tanggal, shift_id)` |
 | Email unik | `UNIQUE (email)` pada `users` |
-| Masa berlaku tarif tidak bertumpuk | `EXCLUDE USING gist (zona_id WITH =, jenis_id WITH =, tstzrange(berlaku_mulai, berlaku_sampai, '[)') WITH &&)`; membutuhkan ekstensi `btree_gist` |
+| Masa berlaku tarif tidak bertumpuk | Trigger `BEFORE INSERT` dan `BEFORE UPDATE` pada `tarif` (`SIGNAL SQLSTATE '45000'`) yang menolak irisan rentang `[berlaku_mulai, berlaku_sampai)` untuk `zona_id` dan `jenis_id` yang sama |
+| Maksimal satu downtime terbuka per kamera | Kolom virtual `terbuka AS (IF(selesai IS NULL, 1, NULL))` dengan `UNIQUE (kamera_id, terbuka)` |
 | Jam keluar setelah jam masuk | `CHECK (waktu_keluar IS NULL OR waktu_keluar > waktu_masuk)` |
 | Sesi selesai punya jam keluar | `CHECK (status <> 'selesai' OR waktu_keluar IS NOT NULL)` |
 | Alasan tinjau wajib | `CHECK (NOT perlu_ditinjau OR alasan_tinjau IS NOT NULL)` |
@@ -376,8 +377,8 @@ Shift yang bertumpuk tidak dapat dicegah dengan constraint sederhana karena bisa
 | Index | Untuk |
 |---|---|
 | `sesi_parkir (zona_id, waktu_keluar)` | Estimasi per shift dan laporan harian |
-| `sesi_parkir (zona_id) WHERE status = 'berjalan'` | Halaman sedang parkir dan pemulihan worker |
-| `sesi_parkir (perlu_ditinjau) WHERE perlu_ditinjau` | Antrean perlu ditinjau |
+| `sesi_parkir (zona_id, status)` | Halaman sedang parkir dan pemulihan worker |
+| `sesi_parkir (perlu_ditinjau, waktu_masuk)` | Antrean perlu ditinjau |
 | `sesi_parkir (waktu_masuk)` | Filter riwayat menurut tanggal |
 | `audit_log (entitas, entitas_id)` | Riwayat koreksi pada detail sesi atau setoran |
 | `kamera_downtime (kamera_id, mulai)` | Peringatan estimasi tidak lengkap |
@@ -523,7 +524,7 @@ backend/
     cli.py          perintah migrate & buat-admin
     core/           konfigurasi .env, keamanan, koneksi database, format error
     db/             runner migrasi SQL
-    repositories/   query SQL mentah berparameter (psycopg 3)
+    repositories/   query SQL mentah berparameter (PyMySQL)
     schemas/        validasi Pydantic
     routers/        auth, internal, sesi, setoran, laporan, foto, master, audit
     services/       tarif, biaya, shift, rekonsiliasi, foto, audit
@@ -589,7 +590,7 @@ Pengawas hanya melihat zona yang ditugaskan kepadanya. Admin melihat semua zona.
 
 ### Waktu
 
-- Disimpan sebagai `timestamptz` dan ditampilkan dalam WIB.
+- Disimpan sebagai `DATETIME` dalam UTC (sesi MySQL `time_zone = '+00:00'`) dan ditampilkan dalam WIB.
 - Batas shift dan tanggal laporan dihitung dalam zona waktu Asia/Jakarta.
 
 ### Job latar
@@ -604,15 +605,15 @@ Job berjalan di dalam proses backend memakai APScheduler. Backend dijalankan seb
 
 ### Operasional
 
-- **Pemasangan:** backend, database, dan folder foto dijalankan dengan Docker Compose. Data PostgreSQL dan folder foto memakai volume agar tidak hilang saat container dibuat ulang.
+- **Pemasangan:** untuk pengembangan lokal memakai MySQL/MariaDB dari XAMPP; untuk server dapat dijalankan dengan Docker Compose. Data MySQL dan folder foto memakai volume agar tidak hilang saat container dibuat ulang.
 - **Konfigurasi:** semua pengaturan lewat `.env`, dengan contoh di `.env.example`.
 - **Migrasi:** perubahan skema hanya lewat file SQL berurutan di `backend/db/migrations/` yang dijalankan oleh `python -m app.cli migrate`.
 - **Pemantauan:** endpoint `/health` memeriksa backend dan koneksi database. Log ditulis dalam format JSON berisi waktu, level, endpoint, pengguna, dan durasi request.
-- **Cadangan:** `pg_dump` dan salinan folder foto dibuat setiap hari, disimpan 7 hari.
+- **Cadangan:** `mysqldump` dan salinan folder foto dibuat setiap hari, disimpan 7 hari.
 
 ### Kualitas kode
 
-- Pengujian memakai pytest dengan database PostgreSQL uji, bukan SQLite, agar constraint dan enum ikut teruji.
+- Pengujian memakai pytest dengan database MySQL/MariaDB uji (`smartparking_test`), bukan SQLite, agar constraint, trigger, dan enum ikut teruji.
 - Cakupan uji pada folder `services/` minimal 80%.
 - Setiap endpoint memiliki uji hak akses: tanpa login (401), peran salah (403), dan zona bukan tugasnya (403).
 
@@ -666,4 +667,4 @@ Jika waktu terbatas, dahulukan F10, F12, dan F13 di antara fitur pembeda.
 | Bolehkah data setoran dipakai? | Boleh; jika tidak, demo memakai data contoh | F12, F13 |
 | Berapa lama foto boleh disimpan? | 30 hari | F10 |
 | Video rekaman atau CCTV langsung saat demo? | Video rekaman | AI Worker |
-| Adakah stack standar perusahaan? | FastAPI, PostgreSQL, dan React | Semua komponen |
+| Adakah stack standar perusahaan? | FastAPI, MySQL (XAMPP / MySQL 8), dan React | Semua komponen |

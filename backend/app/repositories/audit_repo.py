@@ -1,13 +1,13 @@
 """Pencatatan audit log (tabel append-only)."""
 
+import json
 from typing import Any
 
-from psycopg import Connection
-from psycopg.types.json import Jsonb
+from app.core.database import DbConnection
 
 
 def catat(
-    conn: Connection,
+    conn: DbConnection,
     *,
     user_id: int | None,
     entitas: str,
@@ -27,8 +27,8 @@ def catat(
             entitas,
             str(entitas_id),
             aksi,
-            Jsonb(sebelum) if sebelum is not None else None,
-            Jsonb(sesudah) if sesudah is not None else None,
+            json.dumps(sebelum, ensure_ascii=False, default=str) if sebelum is not None else None,
+            json.dumps(sesudah, ensure_ascii=False, default=str) if sesudah is not None else None,
             alasan,
         ),
     )

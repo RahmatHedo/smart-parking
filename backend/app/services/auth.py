@@ -1,8 +1,7 @@
 from typing import Any
 
-from psycopg import Connection
-
 from app.core.config import settings
+from app.core.database import DbConnection
 from app.core.errors import AppError
 from app.core.rate_limit import login_limiter
 from app.core.security import DUMMY_HASH, create_access_token, verify_password
@@ -10,7 +9,7 @@ from app.repositories import user_repo
 from app.schemas.auth import TokenOut, UserOut
 
 
-def login(conn: Connection, email: str, password: str, ip: str | None) -> TokenOut:
+def login(conn: DbConnection, email: str, password: str, ip: str | None) -> TokenOut:
     key = f"{email.strip().lower()}|{ip or '-'}"
     login_limiter.cek(key)
 
@@ -32,7 +31,7 @@ def login(conn: Connection, email: str, password: str, ip: str | None) -> TokenO
     )
 
 
-def profil(conn: Connection, user: dict[str, Any]) -> UserOut:
+def profil(conn: DbConnection, user: dict[str, Any]) -> UserOut:
     return UserOut(
         id=user["id"],
         nama=user["nama"],

@@ -3,11 +3,10 @@
 import logging
 from typing import Any
 
+import pymysql
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from psycopg import OperationalError
-from psycopg_pool import PoolTimeout
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 log = logging.getLogger("app.errors")
@@ -62,9 +61,8 @@ def register_error_handlers(app: FastAPI) -> None:
             status_code=exc.status_code, content=error_body(kode, pesan), headers=exc.headers
         )
 
-    @app.exception_handler(PoolTimeout)
-    @app.exception_handler(OperationalError)
-    async def _db_unavailable(_: Request, exc: Exception):
+    @app.exception_handler(pymysql.err.OperationalError)
+    async def _db_unavailable(_: Request, exc: pymysql.err.OperationalError):
         log.error("database tidak tersedia: %s", exc)
         return JSONResponse(
             status_code=503,

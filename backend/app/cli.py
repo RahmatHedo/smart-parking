@@ -8,10 +8,8 @@ import argparse
 import getpass
 import sys
 
-import psycopg
-from psycopg.rows import dict_row
-
 from app.core.config import settings
+from app.core.database import connect_db
 from app.core.security import hash_password
 from app.db.migrate import migrate
 from app.repositories import audit_repo, user_repo
@@ -29,7 +27,8 @@ def cmd_buat_admin(args: argparse.Namespace) -> int:
         print("Password harus 8 sampai 72 karakter.", file=sys.stderr)
         return 1
 
-    with psycopg.connect(settings.DATABASE_URL, autocommit=True, row_factory=dict_row) as conn:
+    conn = connect_db(settings.DATABASE_URL)
+    try:
         if user_repo.get_by_email(conn, args.email):
             print(f"Email {args.email} sudah terdaftar.", file=sys.stderr)
             return 1
@@ -44,6 +43,9 @@ def cmd_buat_admin(args: argparse.Namespace) -> int:
                 sesudah={"nama": user["nama"], "email": user["email"], "role": "admin"},
                 alasan="dibuat lewat CLI buat-admin",
             )
+    finally:
+        conn.close()
+
     print(f"Admin dibuat: id={user['id']} email={user['email']}")
     return 0
 

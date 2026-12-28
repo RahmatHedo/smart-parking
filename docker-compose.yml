@@ -1,17 +1,19 @@
 services:
-  postgres:
-    image: postgres:17-alpine
+  mysql:
+    image: mysql:8.0
     restart: unless-stopped
+    command: --default-time-zone=+00:00 --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-smartparking}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-smartparking}
-      POSTGRES_DB: ${POSTGRES_DB:-smartparking}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-smartparking_root}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-smartparking}
+      MYSQL_USER: ${MYSQL_USER:-smartparking}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-smartparking}
     ports:
-      - "5432:5432"
+      - "3306:3306"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - mysqldata:/var/lib/mysql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-smartparking}"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -20,12 +22,12 @@ services:
     build: ./backend
     restart: unless-stopped
     depends_on:
-      postgres:
+      mysql:
         condition: service_healthy
     env_file:
       - ./backend/.env
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-smartparking}:${POSTGRES_PASSWORD:-smartparking}@postgres:5432/${POSTGRES_DB:-smartparking}
+      DATABASE_URL: mysql://${MYSQL_USER:-smartparking}:${MYSQL_PASSWORD:-smartparking}@mysql:3306/${MYSQL_DATABASE:-smartparking}
       FOTO_DIR: /app/storage/foto
     ports:
       - "8000:8000"
@@ -33,5 +35,5 @@ services:
       - foto_data:/app/storage/foto
 
 volumes:
-  pgdata:
+  mysqldata:
   foto_data:

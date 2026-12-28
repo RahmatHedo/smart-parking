@@ -4,16 +4,15 @@ from typing import Annotated, Any
 
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from psycopg import Connection
 
-from app.core.database import get_db
+from app.core.database import DbConnection, get_db
 from app.core.errors import AppError
 from app.core.security import decode_access_token
 from app.repositories import user_repo
 
 _bearer = HTTPBearer(auto_error=False)
 
-Db = Annotated[Connection, Depends(get_db)]
+Db = Annotated[DbConnection, Depends(get_db)]
 
 
 def get_current_user(
