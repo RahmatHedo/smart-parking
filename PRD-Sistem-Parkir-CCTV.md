@@ -1,6 +1,6 @@
 # PRD Sistem Parkir Pintar Berbasis CCTV
 
-Product Requirements Document · Versi 1.0 (draf) · 28 Desember 2026 · Tim Kerja Praktik
+Product Requirements Document · Versi 1.1 (draf) · 28 Desember 2026 · Tim Kerja Praktik
 
 ## 1. Ringkasan
 
@@ -100,27 +100,54 @@ Catatan: confidence bukan akurasi. Menaikkan batas confidence mengurangi salah d
 
 ## 8. Aturan bisnis
 
+### Sumber waktu
+
+- Waktu kejadian (masuk, keluar) berasal dari worker berdasarkan timestamp frame, bukan jam komputer saat data dikirim.
+- Untuk video rekaman, waktu frame = waktu mulai rekaman + posisi frame di video. Waktu mulai rekaman diisi saat worker dijalankan.
+- Backend tetap mencatat `created_at` sebagai waktu data diterima, sehingga keterlambatan kiriman dapat dilihat.
+- Semua waktu disimpan sebagai `timestamptz` dan dihitung dalam zona waktu Asia/Jakarta (WIB).
+
 ### Sesi parkir
 
-- Kendaraan dianggap parkir jika diam di dalam zona lebih dari 2 menit. Nilai ini dapat diatur per zona dan perlu diuji dengan video lokasi.
+- Kendaraan dianggap parkir jika diam di dalam zona lebih dari `zona.batas_parkir_detik` (awal 120 detik). Nilai ini perlu diuji dengan video lokasi.
 - Jam masuk adalah saat kendaraan pertama terlihat diam di zona, bukan saat batas 2 menit tercapai.
-- Jam keluar adalah saat kendaraan terakhir terlihat.
+- Jam keluar adalah saat kendaraan terakhir terlihat. Backend menolak jam keluar yang tidak lebih besar dari jam masuk.
 - Jika ID hilang lalu kendaraan sejenis muncul di posisi hampir sama, sesi lama dilanjutkan.
 - Jika posisi tertutup kendaraan lain, sesi tidak ditutup dan ditandai perlu ditinjau.
-- Sesi hanya ditutup jika posisinya benar-benar terlihat kosong melewati batas waktu.
+- Sesi hanya ditutup jika posisinya benar-benar terlihat kosong melewati `zona.batas_kosong_detik`.
+- Sesi berstatus `berjalan` lebih lama dari `zona.durasi_maks_jam` (awal 12 jam) ditandai perlu ditinjau oleh job latar dengan alasan "durasi melebihi batas". Sesi tidak ditutup otomatis.
+- Setiap sesi yang ditandai perlu ditinjau wajib menyimpan alasannya di `sesi_parkir.alasan_tinjau`.
+
+### Shift
+
+- Shift didefinisikan per zona di tabel `shift` dengan jam mulai dan jam selesai dalam WIB.
+- Shift boleh melewati tengah malam (jam selesai lebih kecil dari jam mulai). Tanggal shift adalah tanggal pada jam mulai.
+- Shift dalam satu zona tidak boleh bertumpuk. Backend memvalidasi ini saat shift dibuat atau diubah.
+- Sesi masuk ke shift berdasarkan jam keluar. Sesi yang jam keluarnya tidak jatuh di shift mana pun ditampilkan sebagai peringatan di halaman ringkasan.
 
 ### Biaya
 
-- **Flat:** biaya sama dengan nominal tarif.
-- **Per jam:** durasi dibulatkan ke atas lalu dikali nominal. Contoh: 2 jam 10 menit dengan tarif Rp2.000 per jam menjadi 3 × Rp2.000 = Rp6.000.
+- Tarif berlaku per **zona dan jenis kendaraan**, dengan masa berlaku berupa waktu (`timestamptz`), bukan tanggal.
 - Tarif yang dipakai adalah tarif yang berlaku pada jam masuk.
-- Biaya disimpan di sesi. Kenaikan tarif tidak mengubah laporan lama.
-- Jika koreksi mengubah jenis atau waktu, backend menghitung ulang biaya dan mencatat perubahannya.
+- **Flat:** biaya sama dengan nominal tarif.
+- **Per jam:** jumlah jam = durasi dalam menit dibagi 60, dibulatkan ke atas, minimal 1 jam. Contoh: 2 jam 10 menit dengan tarif Rp2.000 per jam menjadi 3 × Rp2.000 = Rp6.000.
+- Biaya dihitung saat sesi ditutup dan disimpan di sesi. Kenaikan tarif tidak mengubah laporan lama.
+- Jika tidak ada tarif yang berlaku pada jam masuk, sesi tetap ditutup dengan biaya kosong, lalu ditandai perlu ditinjau dengan alasan "tarif tidak ditemukan". Sesi ini tidak ikut dalam estimasi sampai diperbaiki.
+- Jika koreksi mengubah jenis atau waktu pada sesi selesai, backend menghitung ulang biaya dalam transaksi yang sama, dan perubahan biaya ikut tercatat di audit log.
+- Koreksi pada sesi yang masih berjalan hanya boleh mengubah jenis dan jam masuk. Biayanya dihitung saat sesi ditutup.
+- Tarif progresif dan batas maksimum harian belum didukung. Keduanya ditambahkan jika pembina memintanya (lihat bagian 16).
+
+### Setoran
+
+- Setoran hanya boleh satu untuk setiap kombinasi zona, tanggal, dan shift.
+- Pengawas hanya dapat mengisi setoran untuk zona yang ditugaskan kepadanya.
+- Saat setoran disimpan, backend menyimpan **snapshot**: estimasi, margin, dan jumlah sesi pada saat itu. Snapshot tidak pernah berubah.
+- Setoran dapat diubah oleh pengisinya atau admin dengan alasan wajib. Nilai lama dan baru tercatat di audit log.
 
 ### Rekonsiliasi
 
-- Estimasi adalah jumlah biaya semua sesi selesai pada zona dan shift tersebut. Sesi masuk ke shift berdasarkan jam keluar.
-- Rentang estimasi memakai margin kesalahan hasil pengujian, dengan nilai awal 10%.
+- Estimasi adalah jumlah biaya semua sesi berstatus `selesai` pada zona dan shift tersebut. Sesi `dibatalkan` dan sesi tanpa biaya tidak ikut.
+- Rentang estimasi = estimasi ± `zona.margin_persen` (awal 10%), dibulatkan ke rupiah terdekat.
 
 | Kondisi | Status |
 |---|---|
@@ -129,9 +156,19 @@ Catatan: confidence bukan akurasi. Menaikkan batas confidence mengurangi salah d
 | Setoran di bawah batas bawah | Perlu dicek |
 | Setoran di atas batas atas | Periksa data; kemungkinan ada kendaraan yang tidak terhitung |
 
+- Layar rekonsiliasi menampilkan dua status: **status saat setoran** (dibanding snapshot) dan **status terkini** (dibanding estimasi sekarang). Jika keduanya berbeda karena ada koreksi setelah setoran diisi, layar menampilkan tanda "Berubah setelah setoran" beserta daftar koreksinya.
+- Setelah setoran suatu shift diisi, koreksi sesi pada shift tersebut **hanya dapat dilakukan admin**. Ini mencegah orang yang sama mengubah angka pembanding dan angka yang dibandingkan.
+- Jika ada downtime kamera yang beririsan dengan shift, layar rekonsiliasi menampilkan peringatan "Estimasi tidak lengkap" beserta total menit kamera mati.
+
 Contoh dengan angka ilustrasi: estimasi Rp560.000 dengan margin 10% memberi rentang Rp504.000–Rp616.000. Setoran Rp400.000 berstatus “Perlu dicek” karena Rp104.000 di bawah batas bawah.
 
 **Selisih bukan bukti kecurangan.** Penyebabnya bisa kesalahan model, kamera mati, atau pengendara yang tidak membayar. Keputusan tetap di tangan pengawas setelah memeriksa bukti.
+
+### Status kamera
+
+- Worker mengirim heartbeat setiap 15 detik, berisi status stream (`stream_ok`) dan FPS.
+- Jika tidak ada heartbeat selama 60 detik, atau heartbeat melaporkan `stream_ok = false`, job latar membuka catatan di `kamera_downtime`. Catatan ditutup saat heartbeat normal diterima lagi.
+- Penyebab downtime dibedakan: `worker_mati` (heartbeat berhenti) atau `stream_mati` (worker hidup tetapi video tidak terbaca).
 
 ## 9. Arsitektur dan teknologi
 
@@ -162,20 +199,34 @@ flowchart LR
 ```mermaid
 erDiagram
   kamera ||--o{ zona : ""
+  kamera ||--o{ kamera_downtime : ""
+  zona ||--o{ shift : ""
+  zona ||--o{ tarif : ""
   zona ||--o{ sesi_parkir : ""
   zona ||--o{ setoran : ""
+  zona ||--o{ pengawas_zona : ""
+  users ||--o{ pengawas_zona : ""
   jenis_kendaraan ||--o{ tarif : ""
   jenis_kendaraan ||--o{ sesi_parkir : ""
   tarif |o--o{ sesi_parkir : ""
-  sesi_parkir ||--o{ koreksi : ""
+  shift ||--o{ setoran : ""
   users ||--o{ setoran : ""
-  users ||--o{ koreksi : ""
+  users ||--o{ audit_log : ""
   kamera {
     int id PK
     string nama
     string lokasi
     string url_stream
-    timestamp terakhir_aktif
+    string api_key_hash
+    timestamptz terakhir_aktif
+    timestamptz dihapus_pada
+  }
+  kamera_downtime {
+    int id PK
+    int kamera_id FK
+    string penyebab
+    timestamptz mulai
+    timestamptz selesai
   }
   zona {
     int id PK
@@ -184,19 +235,31 @@ erDiagram
     jsonb poligon
     int batas_parkir_detik
     int batas_kosong_detik
-    float margin_persen
+    int durasi_maks_jam
+    numeric margin_persen
+    timestamptz dihapus_pada
+  }
+  shift {
+    int id PK
+    int zona_id FK
+    string nama
+    time jam_mulai
+    time jam_selesai
+    timestamptz dihapus_pada
   }
   jenis_kendaraan {
     int id PK
     string nama
+    timestamptz dihapus_pada
   }
   tarif {
     int id PK
+    int zona_id FK
     int jenis_id FK
-    string skema
+    skema_tarif skema
     int nominal
-    date berlaku_mulai
-    date berlaku_sampai
+    timestamptz berlaku_mulai
+    timestamptz berlaku_sampai
   }
   sesi_parkir {
     uuid id PK
@@ -204,94 +267,191 @@ erDiagram
     int jenis_id FK
     int tarif_id FK
     int track_id
-    timestamp waktu_masuk
-    timestamp waktu_keluar
-    string status
+    timestamptz waktu_masuk
+    timestamptz waktu_keluar
+    status_sesi status
     boolean perlu_ditinjau
+    string alasan_tinjau
     float confidence
     jsonb posisi
     string foto_masuk
     string foto_keluar
     int biaya
+    int version
   }
   setoran {
     int id PK
     int zona_id FK
+    int shift_id FK
     int user_id FK
     date tanggal
-    string shift
     int nominal
+    int estimasi_snapshot
+    numeric margin_snapshot
+    int jumlah_sesi_snapshot
   }
-  koreksi {
-    int id PK
-    uuid sesi_id FK
+  audit_log {
+    bigint id PK
     int user_id FK
-    string kolom
-    string nilai_lama
-    string nilai_baru
+    string entitas
+    string entitas_id
+    string aksi
+    jsonb sebelum
+    jsonb sesudah
     string alasan
-    timestamp waktu
+    timestamptz waktu
   }
   users {
     int id PK
     string nama
     string email
     string password_hash
-    string role
+    role_user role
+    boolean aktif
+  }
+  pengawas_zona {
+    int user_id PK
+    int zona_id PK
   }
 ```
+
+### Aturan umum
+
+- Semua tabel memiliki `created_at` dan `updated_at` (`timestamptz`, diisi otomatis). Kolom ini tidak digambar di diagram agar tetap terbaca.
+- Data master (`kamera`, `zona`, `shift`, `jenis_kendaraan`) memakai **soft delete** lewat `dihapus_pada`. Data yang sudah dipakai sesi atau setoran tidak boleh dihapus permanen.
+- Uang disimpan sebagai bilangan bulat rupiah (`int`), tanpa desimal.
+- Perubahan poligon zona tidak mengubah sesi lama, karena posisi kendaraan sudah tersimpan di `sesi_parkir.posisi`. Perubahannya tercatat di `audit_log`.
+
+### Tipe enum
+
+| Enum | Nilai |
+|---|---|
+| `status_sesi` | berjalan, selesai, dibatalkan |
+| `skema_tarif` | flat, per_jam |
+| `role_user` | admin, pengawas |
 
 ### Kolom penting
 
 | Tabel.kolom | Keterangan |
 |---|---|
+| `kamera.api_key_hash` | Hash API key milik worker kamera ini. API key asli hanya ditampilkan sekali saat dibuat atau dirotasi |
+| `kamera_downtime.penyebab` | `worker_mati` atau `stream_mati` |
+| `kamera_downtime.selesai` | Kosong jika kamera masih mati |
 | `zona.poligon` | Titik batas area parkir pada gambar kamera (JSONB) |
 | `zona.batas_parkir_detik` | Lama diam sebelum dianggap parkir; awalnya 120 |
 | `zona.batas_kosong_detik` | Lama posisi kosong sebelum sesi ditutup; ditentukan lewat uji |
+| `zona.durasi_maks_jam` | Batas sesi berjalan sebelum ditandai perlu ditinjau; awalnya 12 |
 | `zona.margin_persen` | Margin kesalahan untuk rekonsiliasi; awalnya 10 |
-| `tarif.skema` | flat atau per_jam |
-| `tarif.berlaku_sampai` | Kosong jika tarif masih berlaku; masa berlaku tarif satu jenis tidak boleh bertumpuk |
-| `sesi_parkir.id` | UUID yang dibuat worker |
+| `shift.jam_selesai` | Boleh lebih kecil dari `jam_mulai` untuk shift yang melewati tengah malam |
+| `tarif.berlaku_sampai` | Kosong jika tarif masih berlaku |
+| `sesi_parkir.id` | UUID yang dibuat worker; kunci idempotensi |
 | `sesi_parkir.track_id` | ID sementara dari tracker; bukan identitas utama karena bisa berubah |
-| `sesi_parkir.status` | berjalan, selesai, atau dibatalkan |
+| `sesi_parkir.alasan_tinjau` | Wajib diisi jika `perlu_ditinjau = true` |
 | `sesi_parkir.waktu_keluar`, `foto_keluar`, `tarif_id`, `biaya` | Kosong selama kendaraan masih parkir |
-| `setoran.nominal` | Uang yang disetor dalam rupiah, bilangan bulat |
-| `users.role` | admin atau pengawas |
+| `sesi_parkir.version` | Naik setiap kali baris diubah; dipakai untuk optimistic locking |
+| `setoran.*_snapshot` | Nilai estimasi, margin, dan jumlah sesi saat setoran pertama kali disimpan; tidak pernah diubah |
+| `audit_log.entitas` | Nama tabel yang diubah, misalnya `sesi_parkir`, `setoran`, `tarif` |
+| `audit_log.aksi` | `buat`, `ubah`, `hapus`, `koreksi`, `rotasi_api_key` |
+| `audit_log.sebelum`, `sesudah` | Isi kolom yang berubah, dengan tipe data asli (JSONB); termasuk biaya hasil hitung ulang |
+| `users.aktif` | Pengguna nonaktif tidak bisa login, tetapi riwayatnya tetap ada |
+| `pengawas_zona` | Zona yang boleh dilihat dan diisi setorannya oleh pengawas |
 
-Batasan unik: setoran hanya boleh satu untuk setiap kombinasi zona, tanggal, dan shift.
+### Batasan di database
+
+| Batasan | Implementasi |
+|---|---|
+| Satu setoran per zona, tanggal, dan shift | `UNIQUE (zona_id, tanggal, shift_id)` |
+| Email unik | `UNIQUE (email)` pada `users` |
+| Masa berlaku tarif tidak bertumpuk | `EXCLUDE USING gist (zona_id WITH =, jenis_id WITH =, tstzrange(berlaku_mulai, berlaku_sampai, '[)') WITH &&)`; membutuhkan ekstensi `btree_gist` |
+| Jam keluar setelah jam masuk | `CHECK (waktu_keluar IS NULL OR waktu_keluar > waktu_masuk)` |
+| Sesi selesai punya jam keluar | `CHECK (status <> 'selesai' OR waktu_keluar IS NOT NULL)` |
+| Alasan tinjau wajib | `CHECK (NOT perlu_ditinjau OR alasan_tinjau IS NOT NULL)` |
+| Nominal tidak negatif | `CHECK (nominal >= 0)` pada `tarif` dan `setoran` |
+| Margin wajar | `CHECK (margin_persen BETWEEN 0 AND 100)` |
+
+Shift yang bertumpuk tidak dapat dicegah dengan constraint sederhana karena bisa melewati tengah malam, sehingga divalidasi di service backend.
+
+### Index
+
+| Index | Untuk |
+|---|---|
+| `sesi_parkir (zona_id, waktu_keluar)` | Estimasi per shift dan laporan harian |
+| `sesi_parkir (zona_id) WHERE status = 'berjalan'` | Halaman sedang parkir dan pemulihan worker |
+| `sesi_parkir (perlu_ditinjau) WHERE perlu_ditinjau` | Antrean perlu ditinjau |
+| `sesi_parkir (waktu_masuk)` | Filter riwayat menurut tanggal |
+| `audit_log (entitas, entitas_id)` | Riwayat koreksi pada detail sesi atau setoran |
+| `kamera_downtime (kamera_id, mulai)` | Peringatan estimasi tidak lengkap |
 
 ## 11. Rancangan API
 
-Semua endpoint memakai awalan `/api/v1`. Dokumentasi interaktif tersedia otomatis di `/docs` dari FastAPI.
+### Konvensi
+
+- Semua endpoint memakai awalan `/api/v1`. Dokumentasi interaktif tersedia otomatis di `/docs` dari FastAPI.
+- Body request dan respons memakai JSON, kecuali unggah foto (multipart) dan unduh laporan (CSV).
+- Waktu memakai ISO 8601 dengan offset, misalnya `2026-12-28T08:15:04+07:00`. Uang berupa bilangan bulat rupiah.
+- Daftar memakai pagination `?page=1&size=20` (maksimal 100) dan sorting `?urut=-waktu_masuk`. Respons daftar berbentuk:
+
+```json
+{ "items": [], "total": 0, "page": 1, "size": 20 }
+```
+
+- Semua error memakai format yang sama:
+
+```json
+{
+  "error": {
+    "kode": "SETORAN_SUDAH_ADA",
+    "pesan": "Setoran untuk zona, tanggal, dan shift ini sudah diisi.",
+    "detail": null
+  }
+}
+```
+
+| Kode HTTP | Dipakai untuk |
+|---|---|
+| 400 | Data tidak valid secara aturan bisnis, misalnya jam keluar sebelum jam masuk |
+| 401 | Belum login, token kedaluwarsa, atau API key salah |
+| 403 | Sudah login tetapi tidak berhak, misalnya pengawas mengubah tarif atau membuka zona yang bukan tugasnya |
+| 404 | Data tidak ditemukan |
+| 409 | Konflik: data ganda, versi tidak cocok, atau urutan kejadian salah |
+| 422 | Format request salah (validasi Pydantic) |
+| 429 | Terlalu banyak percobaan login |
+
+### Autentikasi
+
+- **Dashboard:** `POST /auth/login` mengembalikan access token JWT (HS256, rahasia dari `.env`) berumur 8 jam, sesuai satu shift. Token dikirim lewat header `Authorization: Bearer`. Tidak ada refresh token; pengguna login ulang setelah token habis.
+- **Pembatasan login:** 5 kali gagal dalam 15 menit untuk kombinasi email dan IP yang sama menghasilkan 429.
+- **Akun pertama:** admin pertama dibuat lewat perintah `python -m app.cli buat-admin`, bukan lewat endpoint publik.
+- **AI Worker:** header `X-API-Key`. Setiap kamera punya API key sendiri. Backend menolak kiriman untuk zona yang bukan milik kamera pemilik API key tersebut.
+- **Foto:** tag `<img>` tidak bisa mengirim header Bearer. Karena itu detail sesi mengembalikan URL foto bertanda tangan (signed URL) yang berlaku 5 menit, misalnya `/api/v1/foto/{token}`. URL ini tidak membutuhkan header dan tidak berlaku setelah kedaluwarsa.
+- **CORS:** hanya mengizinkan origin dashboard yang diatur di `.env`.
 
 ### Endpoint internal untuk AI Worker
 
 | Metode | Endpoint | Fungsi |
 |---|---|---|
-| GET | `/internal/kamera/{id}/konfigurasi` | Mengambil zona dan batas waktu |
+| GET | `/internal/kamera/{id}/konfigurasi` | Mengambil zona, poligon, dan batas waktu |
 | GET | `/internal/kamera/{id}/sesi-berjalan` | Memulihkan sesi setelah restart |
 | POST | `/internal/sesi` | Membuka sesi dan mengirim foto masuk |
 | PATCH | `/internal/sesi/{id}` | Memperbarui posisi, track ID, atau tanda perlu ditinjau |
-| PATCH | `/internal/sesi/{id}/selesai` | Menutup sesi, mengirim foto keluar, memicu hitung biaya |
-| POST | `/internal/kamera/{id}/heartbeat` | Mengirim tanda kamera hidup |
+| POST | `/internal/sesi/{id}/selesai` | Menutup sesi, mengirim foto keluar, dan memicu hitung biaya |
+| POST | `/internal/kamera/{id}/heartbeat` | Mengirim tanda hidup, status stream, dan FPS |
 
-### Endpoint dashboard
+#### Idempotensi dan urutan kejadian
 
-| Metode | Endpoint | Fungsi | Akses |
-|---|---|---|---|
-| POST | `/auth/login` | Masuk dan menerima token | Publik |
-| GET | `/dashboard/ringkasan` | Estimasi, rentang, setoran, selisih, status | Semua peran |
-| GET | `/sesi` | Riwayat dan kendaraan yang sedang parkir | Semua peran |
-| GET | `/sesi/{id}` | Detail sesi dan riwayat koreksi | Semua peran |
-| GET | `/sesi/{id}/foto/{jenis}` | Foto masuk atau keluar | Semua peran |
-| POST | `/sesi/{id}/koreksi` | Mengoreksi sesi | Semua peran |
-| GET, POST | `/setoran` | Melihat dan mengisi setoran | Semua peran |
-| GET | `/laporan/harian` | Mengunduh CSV | Semua peran |
-| CRUD | `/kamera`, `/zona`, `/jenis-kendaraan`, `/tarif`, `/users` | Mengelola data master | Admin |
+| Situasi | Respons backend |
+|---|---|
+| Buka sesi dengan ID baru | 201, sesi dibuat |
+| Buka sesi dengan ID yang sudah ada | 200, data lama dikembalikan, tidak ada sesi baru |
+| Tutup sesi yang sudah selesai dengan jam keluar sama | 200, tidak ada perubahan |
+| Tutup sesi yang sudah selesai dengan jam keluar berbeda | 409 `SESI_SUDAH_SELESAI` |
+| Tutup atau ubah sesi yang belum ada | 409 `SESI_BELUM_ADA` |
 
-### Contoh membuka sesi
+Worker mengirim antrean secara berurutan (FIFO). Jika menerima `SESI_BELUM_ADA`, worker mengirim ulang kejadian buka sesi terlebih dahulu, lalu mengulang kejadian yang gagal.
 
-Dikirim sebagai multipart/form-data: satu bagian JSON bernama data dan satu file bernama foto.
+#### Contoh membuka sesi
+
+Dikirim sebagai multipart/form-data: satu bagian JSON bernama `data` dan satu file JPEG bernama `foto` (maksimal 2 MB).
 
 ```json
 {
@@ -305,7 +465,54 @@ Dikirim sebagai multipart/form-data: satu bagian JSON bernama data dan satu file
 }
 ```
 
-Respons 201 jika sesi baru dibuat. Jika ID yang sama dikirim ulang, backend membalas 200 dengan data yang sudah ada dan tidak membuat sesi baru.
+#### Contoh heartbeat
+
+```json
+{ "stream_ok": true, "fps": 12.5, "waktu": "2026-12-28T08:15:30+07:00" }
+```
+
+### Endpoint dashboard
+
+Pengawas hanya melihat data zona yang ditugaskan kepadanya lewat `pengawas_zona`. Admin melihat semua zona.
+
+| Metode | Endpoint | Fungsi | Akses |
+|---|---|---|---|
+| POST | `/auth/login` | Masuk dan menerima token | Publik |
+| GET | `/auth/me` | Data pengguna yang sedang login dan zonanya | Semua peran |
+| GET | `/health` | Status backend dan koneksi database | Publik |
+| GET | `/dashboard/ringkasan?zona_id&tanggal&shift_id` | Estimasi, rentang, setoran, selisih, status, peringatan kamera dan sesi tanpa shift | Semua peran |
+| GET | `/sesi?status&zona_id&jenis_id&perlu_ditinjau&dari&sampai&page&size&urut` | Riwayat dan kendaraan yang sedang parkir | Semua peran |
+| GET | `/sesi/{id}` | Detail sesi, signed URL foto, dan riwayat koreksi | Semua peran |
+| POST | `/sesi/{id}/koreksi` | Mengoreksi sesi | Semua peran; hanya admin jika setoran shift sudah diisi |
+| GET | `/foto/{token}` | Mengambil foto lewat signed URL | Pemegang token yang masih berlaku |
+| GET | `/setoran?zona_id&dari&sampai` | Daftar setoran | Semua peran |
+| GET | `/setoran/{id}` | Detail setoran, snapshot, status saat setoran, status terkini, dan koreksi setelah setoran | Semua peran |
+| POST | `/setoran` | Mengisi setoran dan menyimpan snapshot | Semua peran |
+| PATCH | `/setoran/{id}` | Mengubah nominal setoran dengan alasan wajib | Pengisi atau admin |
+| GET | `/laporan/harian?tanggal&zona_id` | Mengunduh CSV | Semua peran |
+| GET | `/kamera/status` | Status kamera dan downtime terakhir | Semua peran |
+| GET | `/audit-log?entitas&entitas_id&dari&sampai` | Riwayat semua perubahan | Admin |
+| CRUD | `/kamera`, `/zona`, `/shift`, `/jenis-kendaraan`, `/tarif`, `/users` | Mengelola data master; `DELETE` berarti soft delete | Admin |
+| POST | `/kamera/{id}/api-key` | Membuat atau merotasi API key worker | Admin |
+
+#### Contoh koreksi sesi
+
+```json
+{
+  "version": 3,
+  "perubahan": { "jenis_id": 1, "waktu_keluar": "2026-12-28T10:05:00+07:00" },
+  "alasan": "Mobil terbaca sebagai pikap; jam keluar dicek dari foto"
+}
+```
+
+Jika `version` tidak sama dengan versi di database, backend membalas 409 `VERSI_TIDAK_COCOK` dan dashboard meminta pengguna memuat ulang data. Koreksi, hitung ulang biaya, dan pencatatan audit log berjalan dalam satu transaksi.
+
+### Format laporan CSV
+
+- Nama file: `laporan-{zona}-{tanggal}.csv`.
+- Pemisah titik koma (`;`) dan diawali BOM UTF-8 agar langsung terbaca rapi di Excel berbahasa Indonesia.
+- Kolom: `id_sesi; zona; shift; jenis; waktu_masuk; waktu_keluar; durasi_menit; skema_tarif; tarif; biaya; perlu_ditinjau; jumlah_koreksi`.
+- Baris terakhir berisi total estimasi, setoran, selisih, dan status per shift.
 
 ### Struktur folder backend
 
@@ -313,35 +520,100 @@ Respons 201 jika sesi baru dibuat. Jika ID yang sama dikirim ulang, backend memb
 backend/
   app/
     main.py
-    core/       konfigurasi, keamanan, koneksi database
+    cli.py      perintah buat-admin
+    core/       konfigurasi .env, keamanan, koneksi database, format error
     models/     tabel SQLAlchemy
     schemas/    validasi Pydantic
-    routers/    auth, internal, sesi, setoran, laporan, master
-    services/   tarif, biaya, rekonsiliasi, foto
+    routers/    auth, internal, sesi, setoran, laporan, foto, master, audit
+    services/   tarif, biaya, shift, rekonsiliasi, foto, audit
+    jobs/       cek heartbeat, tandai sesi macet, hapus foto lama
   alembic/      migrasi database
   tests/
+  .env.example
 ```
 
 ## 12. Halaman dashboard
 
-| Halaman | Isi |
-|---|---|
-| Ringkasan | Estimasi dan rentang, setoran, selisih, status, serta kondisi kamera |
-| Sedang parkir | Daftar kendaraan per zona, jenis, jam masuk, dan durasi |
-| Riwayat sesi | Tabel dengan filter; detail menampilkan foto dan koreksi |
-| Perlu ditinjau | Antrean sesi yang diragukan sistem |
-| Setoran | Form setoran dan hasil perbandingan per shift |
-| Laporan | Tren pendapatan, jam ramai, komposisi jenis, dan unduhan CSV |
-| Pengaturan | Kamera, zona, jenis kendaraan, tarif, dan akun; khusus admin |
+Pengawas hanya melihat zona yang ditugaskan kepadanya. Admin melihat semua zona. Menu yang tidak boleh diakses tidak ditampilkan, tetapi pembatasan utamanya tetap di backend.
+
+| Halaman | Isi | Akses | Fitur |
+|---|---|---|---|
+| Login | Email dan password; pesan jika akun nonaktif atau terlalu banyak percobaan | Publik | F01 |
+| Ringkasan | Pilihan zona, tanggal, dan shift; estimasi dan rentang, setoran, selisih, status; peringatan "Estimasi tidak lengkap" jika kamera mati; peringatan sesi tanpa shift; jumlah sesi perlu ditinjau | Semua peran | F08, F13, F15 |
+| Sedang parkir | Daftar kendaraan berstatus berjalan per zona, jenis, jam masuk, dan durasi berjalan; diperbarui tiap 5–10 detik | Semua peran | F08 |
+| Riwayat sesi | Tabel dengan filter tanggal, zona, jenis, status, dan perlu ditinjau; pagination | Semua peran | F09 |
+| Detail sesi | Foto masuk dan keluar (signed URL), data sesi, biaya, alasan tinjau, riwayat koreksi dari audit log, dan form koreksi dengan alasan wajib. Form dikunci untuk pengawas jika setoran shift sudah diisi. Jika data berubah oleh orang lain, muncul pesan untuk memuat ulang | Semua peran; koreksi setelah setoran hanya admin | F10, F11 |
+| Perlu ditinjau | Antrean sesi yang diragukan sistem beserta alasannya (tertutup kendaraan lain, durasi melebihi batas, tarif tidak ditemukan); tombol menuju detail sesi | Semua peran | F11 |
+| Setoran | Form setoran per zona, tanggal, dan shift; daftar setoran; ubah nominal dengan alasan wajib | Semua peran; ubah hanya pengisi atau admin | F12 |
+| Rekonsiliasi shift | Snapshot saat setoran (estimasi, rentang, status) berdampingan dengan estimasi dan status terkini; tanda "Berubah setelah setoran" beserta daftar koreksinya; total menit kamera mati pada shift tersebut | Semua peran | F13 |
+| Laporan | Pilihan tanggal dan zona, ringkasan per shift, dan unduhan CSV. Grafik tren pendapatan, jam ramai, dan komposisi jenis bersifat opsional dan dikerjakan setelah F10–F15 selesai | Semua peran | F14 |
+| Status kamera | Daftar kamera, status hidup atau mati, penyebab (`worker_mati` atau `stream_mati`), FPS terakhir, dan riwayat downtime | Semua peran | F15 |
+| Pengaturan: kamera | Data kamera, buat atau rotasi API key (ditampilkan sekali), dan gambar poligon zona di atas gambar kamera | Admin | F02 |
+| Pengaturan: zona dan shift | Batas parkir, batas kosong, durasi maksimum, margin, serta daftar shift dengan jam mulai dan selesai; peringatan jika shift bertumpuk | Admin | F02, F13 |
+| Pengaturan: jenis dan tarif | Jenis kendaraan dan tarif per zona dengan masa berlaku; pesan jelas jika masa berlaku bertumpuk | Admin | F03 |
+| Pengaturan: pengguna | Tambah, nonaktifkan, reset password, atur peran, dan tugaskan zona untuk pengawas | Admin | F01 |
+| Audit log | Riwayat semua perubahan dengan filter entitas, pengguna, dan tanggal; hanya baca | Admin | F11 |
 
 ## 13. Kebutuhan nonfungsional
 
-- **Kinerja:** worker mengikuti laju video tanpa antrean frame yang terus bertambah. Frame boleh dilewati selama target akurasi tercapai.
-- **Respons:** halaman ringkasan dimuat maksimal 2 detik di jaringan lokal.
-- **Keamanan:** password disimpan sebagai hash, dashboard memakai token, dan worker memakai API key terpisah.
-- **Privasi:** foto hanya dapat dibuka setelah login dan dihapus otomatis setelah masa simpan. Usulan awal 30 hari.
-- **Waktu:** disimpan dengan zona waktu dan ditampilkan dalam WIB.
-- **Pemasangan:** backend dan database dapat dijalankan dengan Docker Compose.
+### Kinerja
+
+- **Worker:** mengikuti laju video tanpa antrean frame yang terus bertambah. Frame boleh dilewati selama target akurasi tercapai.
+- **Respons API:** halaman ringkasan dimuat maksimal 2 detik dan daftar sesi maksimal 1 detik di jaringan lokal, dengan 100.000 baris sesi di database.
+- **Kapasitas foto:** dengan perkiraan 300 sesi per hari, 2 foto per sesi, dan 100 KB per foto, kebutuhan sekitar 60 MB per hari atau 1,8 GB untuk masa simpan 30 hari.
+
+### Keamanan
+
+- Password disimpan sebagai hash bcrypt.
+- Dashboard memakai JWT berumur 8 jam; rahasia JWT disimpan di `.env`, bukan di kode.
+- Setiap kamera memiliki API key sendiri yang disimpan sebagai hash dan dapat dirotasi admin.
+- Login dibatasi 5 kali gagal per 15 menit untuk kombinasi email dan IP yang sama.
+- Foto hanya dapat dibuka lewat signed URL yang berlaku 5 menit.
+- CORS hanya mengizinkan origin dashboard.
+- Hak akses diperiksa di backend, bukan hanya disembunyikan di tampilan.
+
+### Integritas dan audit
+
+- Aturan penting dijaga oleh constraint database (bagian 10), bukan hanya oleh kode aplikasi.
+- Koreksi, hitung ulang biaya, dan pencatatan audit log berjalan dalam satu transaksi.
+- Perubahan bersamaan dicegah dengan optimistic locking melalui `sesi_parkir.version`.
+- Semua perubahan pada sesi, setoran, dan data master tercatat di `audit_log`.
+- `audit_log` hanya dapat ditambah. Tidak ada endpoint untuk mengubah atau menghapusnya.
+
+### Privasi
+
+- Foto dapat memuat wajah dan plat nomor sehingga diperlakukan sebagai data pribadi sesuai UU No. 27 Tahun 2022 tentang Pelindungan Data Pribadi.
+- Foto dihapus otomatis setelah masa simpan (usulan awal 30 hari), **kecuali** foto pada sesi yang masih perlu ditinjau atau pada shift berstatus "Perlu dicek" atau "Periksa data". Foto tersebut disimpan sampai statusnya selesai diperiksa.
+- Saat foto dihapus, path di database dikosongkan dan penghapusannya tercatat di audit log.
+
+### Waktu
+
+- Disimpan sebagai `timestamptz` dan ditampilkan dalam WIB.
+- Batas shift dan tanggal laporan dihitung dalam zona waktu Asia/Jakarta.
+
+### Job latar
+
+Job berjalan di dalam proses backend memakai APScheduler. Backend dijalankan sebagai satu instance agar job tidak berjalan ganda.
+
+| Job | Jadwal | Fungsi |
+|---|---|---|
+| Cek heartbeat | Setiap 30 detik | Membuka dan menutup catatan `kamera_downtime` |
+| Tandai sesi macet | Setiap 15 menit | Menandai sesi yang melewati `zona.durasi_maks_jam` |
+| Hapus foto lama | Setiap hari pukul 02.00 WIB | Menghapus foto yang melewati masa simpan sesuai aturan privasi |
+
+### Operasional
+
+- **Pemasangan:** backend, database, dan folder foto dijalankan dengan Docker Compose. Data PostgreSQL dan folder foto memakai volume agar tidak hilang saat container dibuat ulang.
+- **Konfigurasi:** semua pengaturan lewat `.env`, dengan contoh di `.env.example`.
+- **Migrasi:** perubahan skema hanya lewat Alembic.
+- **Pemantauan:** endpoint `/health` memeriksa backend dan koneksi database. Log ditulis dalam format JSON berisi waktu, level, endpoint, pengguna, dan durasi request.
+- **Cadangan:** `pg_dump` dan salinan folder foto dibuat setiap hari, disimpan 7 hari.
+
+### Kualitas kode
+
+- Pengujian memakai pytest dengan database PostgreSQL uji, bukan SQLite, agar constraint dan enum ikut teruji.
+- Cakupan uji pada folder `services/` minimal 80%.
+- Setiap endpoint memiliki uji hak akses: tanpa login (401), peran salah (403), dan zona bukan tugasnya (403).
 
 ## 14. Rencana pengujian
 
